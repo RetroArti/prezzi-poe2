@@ -11,8 +11,6 @@ on:
 permissions:
   contents: write           # serve per salvare storico.json
 
-concurrency: prezzi         # mai due esecuzioni insieme
-
 jobs:
   raccogli:
     runs-on: ubuntu-latest
