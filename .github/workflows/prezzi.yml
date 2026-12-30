@@ -1,0 +1,114 @@
+name: Prezzi PoE2
+
+# Ogni ora scarica i prezzi da poe.ninja e tiene quelli delle ultime 24 ore
+# nel file storico.json, che si trova nel ramo "dati" di questo repository.
+
+on:
+  schedule:
+    - cron: "11 * * * *"   # ogni ora, al minuto 11
+  workflow_dispatch:        # permette anche l'avvio a mano
+
+permissions:
+  contents: write           # serve per salvare storico.json
+
+concurrency: prezzi         # mai due esecuzioni insieme
+
+jobs:
+  raccogli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REPO: ${{ github.repository }}
+      TOKEN: ${{ github.token }}
+    steps:
+      - name: Recupera lo storico salvato
+        run: |
+          git init -q -b dati lavoro
+          cd lavoro
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          esito=0
+          git ls-remote --exit-code origin refs/heads/dati > /dev/null || esito=$?
+          if [ "$esito" = 0 ]; then
+            git fetch -q --depth 1 origin dati
+            git show FETCH_HEAD:storico.json > storico.json
+          elif [ "$esito" = 2 ]; then
+            echo "Primo avvio: lo storico parte da zero"
+          else
+            exit 1
+          fi
+
+      - name: Scarica i prezzi
+        shell: python3 {0}
+        working-directory: lavoro
+        run: |
+          import json, os, sys, time
+          import urllib.error, urllib.parse, urllib.request
+
+          INDIRIZZO = "https://poe.ninja/poe2/api/economy"
+          CATEGORIE = [
+              "Currency", "Ritual", "Fragments", "Abyss", "UncutGems",
+              "LineageSupportGems", "Essences", "SoulCores", "Idols", "Runes",
+              "Expedition", "Delirium", "Breach", "Verisium", "Forgemarks",
+          ]
+          CONTATTO = "https://github.com/" + os.environ["REPO"]
+
+          def scarica(percorso):
+              richiesta = urllib.request.Request(INDIRIZZO + percorso, headers={
+                  "User-Agent": f"ListaPrezziPoE2/1.5 (uso personale; contatto: {CONTATTO})",
+                  "Accept": "application/json"})
+              try:
+                  with urllib.request.urlopen(richiesta, timeout=20) as risposta:
+                      return json.load(risposta)
+              except urllib.error.HTTPError as errore:
+                  sys.exit(f"BLOCCATO O IN ERRORE: poe.ninja ha risposto {errore.code}")
+              except (OSError, ValueError) as errore:
+                  sys.exit(f"poe.ninja non raggiungibile: {errore}")
+
+          def arrotonda(numero):
+              return float(f"{numero:.6g}")
+
+          lega = scarica("/leagues")[0]["id"]
+          try:
+              storico = json.load(open("storico.json", encoding="utf-8"))
+          except FileNotFoundError:
+              storico = {}
+          # Se e' iniziata una nuova lega, riparto da zero
+          oggetti = storico["oggetti"] if storico.get("lega") == lega else {}
+
+          ora = int(time.time())
+          nuovi = 0
+          for categoria in CATEGORIE:
+              time.sleep(1.5)  # con calma, per non pesare su poe.ninja
+              dati = scarica("/exchange/current/overview?" + urllib.parse.urlencode(
+                  {"league": lega, "type": categoria}))
+              cambi = {**dati["core"]["rates"], dati["core"]["primary"]: 1}
+              for riga in dati["lines"]:
+                  chi, valore = riga["id"], riga.get("primaryValue")
+                  punti = oggetti.setdefault(chi, [])
+                  if valore is None or (punti and punti[-1][0] == ora):
+                      continue
+                  # [ora, prezzo in chaos, prezzo in exalted]; il Chaos Orb in divine
+                  prima = "divine" if chi == "chaos" else "chaos"
+                  punti.append([ora, arrotonda(valore * cambi[prima]),
+                                arrotonda(valore * cambi["exalted"])])
+                  nuovi += 1
+
+          limite = ora - 24 * 60 * 60
+          oggetti = {i: [p for p in punti if p[0] >= limite]
+                     for i, punti in oggetti.items()}
+          oggetti = {i: punti for i, punti in oggetti.items() if punti}
+          if not nuovi:
+              sys.exit("Nessun prezzo ricevuto")
+          with open("storico.json", "w", encoding="utf-8") as file:
+              json.dump({"lega": lega, "ora": ora, "oggetti": oggetti}, file,
+                        separators=(",", ":"))
+          print(f"FUNZIONA! Lega: {lega}. Prezzi salvati: {nuovi}")
+
+      - name: Salva lo storico
+        working-directory: lavoro
+        run: |
+          git add storico.json
+          git -c user.name="prezzi-poe2" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Prezzi aggiornati"
+          git push -q --force origin HEAD:dati
