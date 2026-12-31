@@ -5,7 +5,9 @@ name: Prezzi PoE2
 
 on:
   schedule:
-    - cron: "11 * * * *"   # ogni ora, al minuto 11
+    # GitHub salta spesso degli avvii: ci provo tre volte l'ora.
+    # Se i prezzi salvati sono recenti, l'avvio in piu' non scarica nulla.
+    - cron: "11,31,51 * * * *"
   workflow_dispatch:        # permette anche l'avvio a mano
 
 permissions:
@@ -18,6 +20,7 @@ jobs:
     env:
       REPO: ${{ github.repository }}
       TOKEN: ${{ github.token }}
+      EVENTO: ${{ github.event_name }}
     steps:
       - name: Recupera lo storico salvato
         run: |
@@ -52,7 +55,7 @@ jobs:
 
           def scarica(percorso):
               richiesta = urllib.request.Request(INDIRIZZO + percorso, headers={
-                  "User-Agent": f"ListaPrezziPoE2/1.5 (uso personale; contatto: {CONTATTO})",
+                  "User-Agent": f"ListaPrezziPoE2/1.6 (uso personale; contatto: {CONTATTO})",
                   "Accept": "application/json"})
               try:
                   with urllib.request.urlopen(richiesta, timeout=20) as risposta:
@@ -65,11 +68,16 @@ jobs:
           def arrotonda(numero):
               return float(f"{numero:.6g}")
 
-          lega = scarica("/leagues")[0]["id"]
           try:
               storico = json.load(open("storico.json", encoding="utf-8"))
           except FileNotFoundError:
               storico = {}
+          minuti = (time.time() - storico.get("ora", 0)) / 60
+          if os.environ["EVENTO"] == "schedule" and minuti < 50:
+              print(f"Prezzi gia' salvati {minuti:.0f} minuti fa: non serve altro")
+              sys.exit(0)
+
+          lega = scarica("/leagues")[0]["id"]
           # Se e' iniziata una nuova lega, riparto da zero
           oggetti = storico["oggetti"] if storico.get("lega") == lega else {}
 
